@@ -11,6 +11,8 @@ boundaries, auth between services, and failure handling around LLM providers.
 > implementation of the same ideas. No client code or data. The sample documents describe a
 > fictional company. Built with AI-assisted development; the design decisions are mine.
 
+![The web app answering from the demo documents with numbered citations, in offline demo mode](docs/screenshot.png)
+
 ## Try it
 
 ```bash
