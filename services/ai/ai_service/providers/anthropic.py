@@ -20,7 +20,8 @@ class AnthropicProvider:
         self._max_retries = max_retries
         self._backoff_s = backoff_s
 
-    def complete(self, system: str, messages: list[ChatMessage], max_tokens: int = 800) -> str:
+    def complete(self, system: str, messages: list[ChatMessage], max_tokens: int = 800,
+                 deadline: float | None = None) -> str:
         payload = {
             "model": self._model,
             "max_tokens": max_tokens,
@@ -29,7 +30,7 @@ class AnthropicProvider:
             "messages": [{"role": m.role, "content": m.content} for m in messages],
         }
         body = post_with_retries(self._client, self.name, "/v1/messages", payload,
-                                 self._max_retries, self._backoff_s)
+                                 self._max_retries, self._backoff_s, deadline)
         try:
             return "".join(b["text"] for b in body["content"] if b.get("type") == "text")
         except (KeyError, TypeError) as e:

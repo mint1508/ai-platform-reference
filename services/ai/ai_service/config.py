@@ -35,8 +35,8 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-3-small"
     embedding_dim: int = 1536
 
-    # Per attempt. Worst case per answer: 2 providers x 2 attempts x 15s, which is what the
-    # API's AI_TIMEOUT_MS (65s) is sized against.
+    # Per attempt. Calls from the API also carry its remaining budget (x-timeout-ms), which caps
+    # every attempt and stops retries and fallback in time, embeddings included.
     llm_timeout_s: float = 15.0
     llm_max_retries: int = 1
 

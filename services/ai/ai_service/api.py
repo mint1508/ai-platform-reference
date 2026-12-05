@@ -1,4 +1,5 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
@@ -24,6 +25,7 @@ class DocumentIn(BaseModel):
 class DocumentOut(BaseModel):
     document_id: str
     chunks: int
+    embedder: str
 
 
 class QuestionIn(BaseModel):
@@ -31,6 +33,7 @@ class QuestionIn(BaseModel):
 
 
 class SourceOut(BaseModel):
+    citation: int
     document_id: str
     title: str
     snippet: str
@@ -104,39 +107,54 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     CallerDep = Annotated[Caller, Depends(caller)]
 
+    def deadline(x_timeout_ms: Annotated[int | None, Header(gt=0)] = None) -> float | None:
+        # The API's remaining budget for this call. Provider attempts, retries and fallback
+        # stop when it runs out, so the API gets an error back instead of timing out.
+        return None if x_timeout_ms is None else time.monotonic() + x_timeout_ms / 1000
+
+    DeadlineDep = Annotated[float | None, Depends(deadline)]
+
     @app.exception_handler(ProviderError)
     async def provider_error(_: Request, e: ProviderError) -> JSONResponse:
         log.error("provider error: %s", e)
-        if e.retryable:
-            return JSONResponse({"error": "provider_unavailable",
-                                 "detail": "The model provider is unavailable. Try again shortly."},
-                                status_code=503, headers={"Retry-After": "10"})
-        return JSONResponse({"error": "provider_error",
-                             "detail": "The model provider rejected the request."},
-                            status_code=502)
+        if not e.retryable:
+            return JSONResponse({"error": "provider_error",
+                                 "detail": "The model provider rejected the request."},
+                                status_code=502)
+        if e.provider == "embeddings":
+            # Embeddings have no fallback provider, and without them nothing can be searched.
+            body = {"error": "embeddings_unavailable",
+                    "detail": "The embedding provider is unavailable, so documents can't be "
+                              "indexed or searched right now. Try again shortly."}
+        else:
+            body = {"error": "provider_unavailable",
+                    "detail": "The model provider is unavailable. Try again shortly."}
+        return JSONResponse(body, status_code=503, headers={"Retry-After": "10"})
 
     @app.get("/healthz")
     def healthz() -> dict:
-        return {"status": "ok", "mode": service.mode}
+        return {"status": "ok", "mode": service.mode, "embedder": embedder.id}
 
     # Sync handlers: FastAPI runs them in a threadpool, so blocking HTTP/DB calls are fine.
     @app.put("/v1/documents/{document_id}")
-    def put_document(document_id: str, body: DocumentIn, who: CallerDep) -> DocumentOut:
-        n = service.ingest(who.workspace_id, document_id, body.title, body.content)
-        return DocumentOut(document_id=document_id, chunks=n)
+    def put_document(document_id: str, body: DocumentIn, who: CallerDep,
+                     until: DeadlineDep) -> DocumentOut:
+        n = service.ingest(who.workspace_id, document_id, body.title, body.content, until)
+        return DocumentOut(document_id=document_id, chunks=n, embedder=embedder.id)
 
     @app.delete("/v1/documents/{document_id}", status_code=204)
     def delete_document(document_id: str, who: CallerDep) -> None:
         service.delete(who.workspace_id, document_id)
 
     @app.post("/v1/answers")
-    def answer(body: QuestionIn, who: CallerDep) -> AnswerOut:
-        result = service.answer(who.workspace_id, body.question)
+    def answer(body: QuestionIn, who: CallerDep, until: DeadlineDep) -> AnswerOut:
+        result = service.answer(who.workspace_id, body.question, until)
         return AnswerOut(
             answer=result.text,
             mode=result.mode,
-            sources=[SourceOut(document_id=h.document_id, title=h.title, snippet=h.text[:300],
-                               score=round(h.score, 3)) for h in result.sources],
+            sources=[SourceOut(citation=n, document_id=h.document_id, title=h.title,
+                               snippet=h.text[:300], score=round(h.score, 3))
+                     for n, h in result.sources],
         )
 
     return app

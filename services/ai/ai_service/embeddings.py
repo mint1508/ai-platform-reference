@@ -12,7 +12,7 @@ class Embedder(Protocol):
     id: str
     dim: int
 
-    def embed(self, texts: list[str]) -> np.ndarray:
+    def embed(self, texts: list[str], deadline: float | None = None) -> np.ndarray:
         """Return an (n, dim) float32 array of L2-normalized vectors."""
         ...
 
@@ -54,12 +54,12 @@ class OpenAIEmbedder:
         self._client = client or httpx.Client(base_url=base_url, timeout=timeout_s)
         self._client.headers["Authorization"] = f"Bearer {api_key}"
 
-    def embed(self, texts: list[str]) -> np.ndarray:
+    def embed(self, texts: list[str], deadline: float | None = None) -> np.ndarray:
         out: list[list[float]] = []
         for i in range(0, len(texts), 64):
             body = post_with_retries(self._client, "embeddings", "/embeddings",
                                      {"model": self._model, "input": texts[i : i + 64]},
-                                     self._max_retries, 0.5)
+                                     self._max_retries, 0.5, deadline)
             out.extend(d["embedding"] for d in sorted(body["data"], key=lambda d: d["index"]))
         m = np.asarray(out, dtype=np.float32)
         if m.shape[1] != self.dim:
@@ -76,7 +76,7 @@ class HashEmbedder:
         self.id = f"hash:{dim}"
         self.dim = dim
 
-    def embed(self, texts: list[str]) -> np.ndarray:
+    def embed(self, texts: list[str], deadline: float | None = None) -> np.ndarray:
         m = np.zeros((len(texts), self.dim), dtype=np.float32)
         for row, text in enumerate(texts):
             for token in terms(text):

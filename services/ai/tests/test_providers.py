@@ -1,10 +1,12 @@
 import json
+import time
 
 import httpx
 import pytest
 
 from ai_service.providers import ChatMessage, ProviderError
 from ai_service.providers.anthropic import AnthropicProvider
+from ai_service.providers.base import post_with_retries
 from ai_service.providers.fake import FakeProvider
 from ai_service.providers.fallback import FallbackProvider
 from ai_service.providers.openai_compat import OpenAICompatibleProvider
@@ -96,3 +98,39 @@ def test_no_fallback_on_non_retryable_failure():
     with pytest.raises(ProviderError):
         FallbackProvider(primary, secondary).complete("s", MSGS)
     assert secondary.calls == []
+
+
+def test_no_attempt_starts_after_the_deadline():
+    p, seen = _openai(lambda r, n: httpx.Response(200, json={"choices": [{"message": {}}]}))
+    with pytest.raises(ProviderError) as e:
+        p.complete("s", MSGS, deadline=time.monotonic() - 1)
+    assert e.value.retryable
+    assert seen == []
+
+
+def test_no_retry_when_the_backoff_would_pass_the_deadline():
+    client, seen = _client(lambda r, n: httpx.Response(503))
+    sleeps: list[float] = []
+    with pytest.raises(ProviderError) as e:
+        post_with_retries(client, "openai", "/x", {}, max_retries=2, backoff_s=5,
+                          deadline=time.monotonic() + 1, sleep=sleeps.append)
+    assert "out of time after 1 attempts" in str(e.value)
+    assert len(seen) == 1 and sleeps == []
+
+
+def test_attempt_timeout_is_capped_by_the_deadline():
+    client, seen = _client(lambda r, n: httpx.Response(200, json={}))
+    post_with_retries(client, "openai", "/x", {}, 0, 0, deadline=time.monotonic() + 2)
+    assert 0 < seen[0].extensions["timeout"]["read"] <= 2
+
+
+def test_fallback_does_not_outlive_the_deadline():
+    def down(r, n):
+        return httpx.Response(503)
+
+    primary, primary_seen = _openai(down, max_retries=0)
+    client, secondary_seen = _client(down)
+    secondary = AnthropicProvider("", "k", "m", max_retries=0, client=client)
+    with pytest.raises(ProviderError):
+        FallbackProvider(primary, secondary).complete("s", MSGS, deadline=time.monotonic() - 1)
+    assert primary_seen == [] and secondary_seen == []

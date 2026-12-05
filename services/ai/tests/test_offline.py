@@ -26,4 +26,4 @@ def test_extractive_answer_picks_matching_sentences_across_wrapped_lines():
 
     assert "- If the primary has not acknowledged after 15 minutes, the pager escalates to the " \
            "secondary. [1]" in text
-    assert [h.document_id for h in used] == ["d1"]
+    assert [(n, h.document_id) for n, h in used] == [(1, "d1")]
