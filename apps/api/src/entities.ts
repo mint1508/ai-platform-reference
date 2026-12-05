@@ -52,7 +52,7 @@ export class Membership {
   workspace!: Workspace;
 }
 
-export type DocumentStatus = 'pending' | 'indexed' | 'failed';
+export type DocumentStatus = 'pending' | 'indexed' | 'failed' | 'deleting';
 
 @Entity('documents')
 export class Document {
@@ -79,6 +79,14 @@ export class Document {
 
   @Column({ name: 'last_error', type: 'text', nullable: true })
   lastError!: string | null;
+
+  /** Which embedder produced the document's chunks; search only matches the current one. */
+  @Column({ type: 'varchar', nullable: true })
+  embedder!: string | null;
+
+  /** Bumped by every indexing run and by delete, so only the latest one records its outcome. */
+  @Column({ type: 'int', default: 0 })
+  version!: number;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;

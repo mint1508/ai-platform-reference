@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataSource, In } from 'typeorm';
+import { AiClient } from './ai/ai-client';
 import { hashPassword } from './auth/password';
 import { APP_CONFIG, AppConfig } from './config';
 import { Document, Membership, User, Workspace } from './entities';
@@ -13,8 +14,9 @@ const SEED_DIR = join(__dirname, '..', 'seed-data');
 
 /**
  * Demo data for local runs and Codespaces. Idempotent: creates what's missing and re-indexes
- * any seeded document that isn't indexed yet, so restarting the API fixes a seed that ran
- * while the AI service was still starting.
+ * any seeded document that isn't indexed yet or was embedded by a different embedder than the
+ * AI service now uses. So restarting the API fixes a seed that ran while the AI service was
+ * still starting, and picks up an API key added after the first run.
  */
 @Injectable()
 export class SeedService {
@@ -23,6 +25,7 @@ export class SeedService {
   constructor(
     private readonly db: DataSource,
     private readonly documents: DocumentsService,
+    private readonly ai: AiClient,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -63,11 +66,17 @@ export class SeedService {
       title: In(titles.map((t) => t.title)),
     });
 
+    const embedder = await this.ai.health({ userId: user.id, workspaceId: workspace.id }).then(
+      (h) => h.embedder,
+      () => null,
+    );
+
     for (const { title, content } of titles) {
       const doc = existing.find((d) => d.title === title);
       try {
         if (!doc) await this.documents.create(user.id, workspace.id, title, content);
-        else if (doc.status !== 'indexed')
+        // Vectors from another embedder (e.g. before an API key was added) aren't searchable.
+        else if (doc.status !== 'indexed' || (embedder && doc.embedder !== embedder))
           await this.documents.reindex(user.id, workspace.id, doc.id);
       } catch (e) {
         this.log.warn(`could not index "${title}" yet: ${(e as Error).message}`);

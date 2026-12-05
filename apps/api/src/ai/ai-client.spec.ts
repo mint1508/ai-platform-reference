@@ -62,6 +62,19 @@ describe('AiClient', () => {
     expect(claims.exp - claims.iat).toBe(60);
   });
 
+  it('passes its remaining budget down, minus a margin', async () => {
+    let budget = 0;
+    let url: string;
+    ({ server, url } = await startServer((req, res) => {
+      budget = Number(req.headers['x-timeout-ms']);
+      json(res, 200, { answer: 'a', sources: [], mode: 'offline' });
+    }));
+
+    await client(url, 5000).answer(ctx, 'q');
+    expect(budget).toBeGreaterThan(3500);
+    expect(budget).toBeLessThanOrEqual(4000);
+  });
+
   it('maps provider outage (503) to 503 without retrying', async () => {
     let calls = 0;
     let url: string;
@@ -110,6 +123,22 @@ describe('AiClient', () => {
       503,
       'The AI service is unreachable. Try again shortly.',
     ]);
+  });
+
+  it('reports a host that does not resolve as 503, not a raw error', async () => {
+    expect((await statusOf(client('http://ai.invalid:8000').answer(ctx, 'q')))[0]).toBe(503);
+  });
+
+  it('does not retry a connection reset after the request was sent', async () => {
+    let calls = 0;
+    let url: string;
+    ({ server, url } = await startServer((req) => {
+      calls++;
+      req.socket.destroy();
+    }));
+
+    expect((await statusOf(client(url).answer(ctx, 'q')))[0]).toBe(503);
+    expect(calls).toBe(1);
   });
 
   it('recovers when the service comes back during retries', async () => {
