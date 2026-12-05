@@ -1,7 +1,9 @@
 # One-command demo: `docker compose up --build`, then open http://localhost:3000
 # (demo@example.com / demo1234). No .env needed. Without API keys the AI service runs in
-# offline demo mode; put OPENAI_API_KEY and/or ANTHROPIC_API_KEY in .env to use real models.
-# The default secrets below are for local use only.
+# offline demo mode; put OPENAI_API_KEY and/or ANTHROPIC_API_KEY in .env and run
+# `docker compose up -d` again to use real models.
+# The default secrets below are for local use only (the API refuses them without
+# ALLOW_DEV_SECRETS), and only the web app is published, on localhost.
 
 name: ai-platform
 
@@ -55,13 +57,15 @@ services:
       INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-local-dev-internal-secret-change-me}
       AI_SERVICE_URL: http://ai:8000
       SEED_DEMO: "true"
-    ports:
-      - "3001:3001"
+      ALLOW_DEV_SECRETS: ${ALLOW_DEV_SECRETS:-true}
     depends_on:
       postgres:
         condition: service_healthy
       ai:
         condition: service_healthy
+        # Restart (and re-seed) when the AI service is recreated, e.g. after adding an API key,
+        # so the demo documents get re-indexed with the new embedder.
+        restart: true
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3001/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 3s
@@ -75,7 +79,7 @@ services:
     environment:
       API_URL: http://api:3001
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       api:
         condition: service_healthy

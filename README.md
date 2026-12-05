@@ -35,8 +35,11 @@ handbook, deploy runbook, incident severities, an ADR, an expense policy). Try:
 Without API keys the AI service runs in **offline demo mode**: retrieval is real, but instead of
 a generated answer it returns the most relevant sentence from each matching document, with
 citations. To use real models, create `.env` from `.env.example` with `OPENAI_API_KEY` and/or
-`ANTHROPIC_API_KEY` and restart. With both keys set, OpenAI is primary and Anthropic is the
-fallback.
+`ANTHROPIC_API_KEY` and run `docker compose up -d` again. The API restarts with the AI service
+and re-indexes the demo documents with the new embedder; documents you added yourself need
+**Reindex**. With both keys set, OpenAI is primary and Anthropic is the fallback for answer
+generation. Embeddings come from OpenAI only (Anthropic has no embeddings API), so a full OpenAI
+outage fails questions with a clear 503 instead of falling back.
 
 ## How it fits together
 
@@ -112,9 +115,9 @@ All routes except `/auth/login` and `/healthz` need `Authorization: Bearer <toke
 | GET | `/workspaces` | workspaces the user belongs to |
 | GET | `/workspaces/:id/documents` | documents with indexing status |
 | POST | `/workspaces/:id/documents` | `{title, content}` → saved and indexed |
-| POST | `/workspaces/:id/documents/:docId/reindex` | retry a failed indexing |
+| POST | `/workspaces/:id/documents/:docId/reindex` | retry a failed indexing, or re-embed |
 | DELETE | `/workspaces/:id/documents/:docId` | removes chunks, then the document |
-| POST | `/workspaces/:id/assistant/ask` | `{question}` → `{answer, sources[], mode}` |
+| POST | `/workspaces/:id/assistant/ask` | `{question}` → `{answer, sources[{citation, …}], mode}` |
 
 Non-members get `404` for a workspace, not `403`, so workspace ids can't be probed.
 
@@ -123,8 +126,8 @@ Non-members get `404` for a workspace, not `403`, so workspace ids can't be prob
 `ai-mcp` exposes three tools over stdio:
 
 - `search_knowledge(query, top_k)`: semantic search in one workspace's documents
-- `list_repo_files(prefix)`: files tracked by git in the configured repository
-- `read_repo_file(path)`: read one of those files
+- `list_repo_files(prefix)`: files committed at `HEAD` in the configured repository
+- `read_repo_file(path)`: read one of those files, as committed
 
 It reads the same `ai_chunks` table as the AI service, so it must use the same embedder: run it
 with the same API keys (or none) as the stack. With compose running, Postgres is on
@@ -180,23 +183,32 @@ a token for that workspace. On Azure I'd replace the shared secret with managed 
 **Retries live in one place.** The AI service retries provider calls (429, 5xx, timeouts,
 connection errors, exponential backoff) and falls back to the secondary provider. The API does
 *not* retry AI service responses or timeouts: stacking retries at two layers multiplies load
-exactly when a provider is struggling. It only retries when the connection itself failed
-(service restarting), where the request never arrived. The API's timeout (65s) is above the AI
-service's worst case (2 providers × 2 attempts × 15s) so it doesn't abandon work that will
-succeed.
+exactly when a provider is struggling. It only retries failures where the request was never
+sent (DNS, refused or timed-out connect, e.g. the service restarting); a reset after sending is
+reported, not retried.
+
+**One deadline, passed down.** Each AI call gets a 65s budget in the API, and the API sends
+what's left of it, minus a second, as `x-timeout-ms`. The AI service caps every provider attempt
+at the remaining time and doesn't start a retry, a backoff or the fallback once it's spent,
+embeddings included. So a slow outage comes back as a 503 the API can explain, instead of a 504
+while the AI service keeps working on an answer nobody will read.
 
 **Error mapping.** Each layer turns failures into something the next one can act on:
 
 | What happened | AI service returns | API returns |
 |---|---|---|
-| Providers rate-limited / down after retries + fallback | 503 `provider_unavailable`, `Retry-After` | 503 with the detail |
+| Providers rate-limited / down after retries + fallback, or out of time | 503 `provider_unavailable`, `Retry-After` | 503 with the detail |
+| Embedding provider down (no fallback for embeddings) | 503 `embeddings_unavailable`, `Retry-After` | 503 with the detail |
 | Provider rejected the request (400, bad key) | 502 `provider_error`, no fallback | 502 |
-| AI service unreachable after connect retries | | 503 "AI service is unreachable" |
+| AI service unreachable (DNS, refused, reset; pre-send failures retried twice) | | 503 "AI service is unreachable" |
 | AI service too slow | | 504 |
 | AI service rejects the internal token | 401 | 500 (our misconfiguration, logged) |
 
-**Fallback only on retryable errors.** A 401 or 400 from the primary means our key or request is
-wrong; sending the same request to another vendor would hide that until both bills arrive.
+**Fallback only on retryable errors, and only for generation.** A 401 or 400 from the primary
+means our key or request is wrong; sending the same request to another vendor would hide that
+until both bills arrive. Embeddings have no fallback: vectors from different models can't be
+compared, and Anthropic has no embeddings API. When the embedder is down the question can't be
+searched, so it fails as `embeddings_unavailable` rather than reaching the generation fallback.
 
 **Provider adapters.** One small interface, `complete(system, messages)`. The OpenAI-compatible
 adapter covers OpenAI, vLLM, llama.cpp and gateways in front of Azure OpenAI. The Anthropic
@@ -207,37 +219,56 @@ No SDKs: two HTTP calls are easier to test with `httpx.MockTransport` than two S
 for PostgreSQL supports the extension. The `ai_chunks` table belongs to the AI service only. The
 API never queries it, so the two can still be split into separate databases later. Each row
 records which embedder produced it and search only matches the current one, so switching from
-the offline demo to OpenAI embeddings can't silently compare incompatible vectors; documents
-just need re-indexing.
+the offline demo to OpenAI embeddings can't silently compare incompatible vectors. The API
+stores the embedder per document too: on start the seed re-indexes demo documents embedded by a
+different one, and any document can be re-indexed from the UI.
 
-**Grounding.** Sources go into the system prompt as numbered `<source>` blocks, marked as data,
-not instructions. If retrieval finds nothing above the score threshold the model is not called at
-all. The response lists the sources the answer actually cited (`[n]`); if it cited none, all
-retrieved ones.
+**Grounding.** The system prompt holds only instructions. Sources and the question go in the
+user message, each source in a numbered element whose tag name is random per request
+(`<source-3f9a… id="2">`) and with an escaped title, so document text can't close it and pose as
+instructions or another source; the prompt also says their content is data. If retrieval finds
+nothing above the score threshold the model is not called at all. The response lists the
+sources the answer actually cited, each with its original number, so `[4]` in the answer is
+`[4]` in the list; if it cited none, all retrieved ones.
 
 **Offline demo mode.** So the project can be run by anyone in one command. It uses the same
 retrieval path with a hashed bag-of-words embedder (stopwords removed, crude stemming), then picks
 the best-matching sentence per hit. It's clearly labelled in the response (`mode: "offline"`)
-and the UI. With keys set, `auto` mode switches to real providers and embeddings.
+and the UI. With keys set, `auto` mode switches to real providers, and to OpenAI embeddings
+when the OpenAI key is set.
 
 **Synchronous indexing.** Documents here are small and users want to ask about them right
 away, so `POST /documents` indexes inline. The row is saved first; if indexing fails it stays
 `failed` with the error, the client still gets the mapped 5xx, and it can be retried. Deleting
-removes chunks *before* the row, so an outage can't leave orphaned chunks that still show up in
-answers.
+marks the row `deleting`, removes chunks, then the row, so an outage can't leave orphaned chunks
+that still show up in answers. Every indexing run and every delete bumps a `version` column, and
+a run records its outcome only if the version is still its own: a slow run can't resurrect a
+deleted document (it removes the chunks it wrote instead) or overwrite a newer run's result.
 
 **BFF instead of calling the API from the browser.** The login route handler stores the API
 token in an httpOnly, SameSite=Lax cookie, and `/api/backend/*` forwards requests with it. No
 token in browser JavaScript, no CORS setup, and in Codespaces only one port needs forwarding.
+SameSite=Lax still lets same-site pages post, so state-changing routes also check
+`Sec-Fetch-Site` (or `Origin` against the host, the rules of Go's `CrossOriginProtection`) and
+require a JSON body, which a form or a no-preflight `fetch` can't send cross-origin.
+
+**Login and secrets.** Passwords are hashed with scrypt at OWASP's recommended cost (N=2^17,
+r=8, p=1), stored as `scrypt$N$r$p$salt$key` so the cost can be raised later; older hashes are
+upgraded on the next login. Unknown emails are checked against a dummy hash, so the response time
+doesn't reveal which accounts exist. The API refuses to start with the secrets committed for
+the demo unless `ALLOW_DEV_SECRETS=true`, which only the compose demo and
+`apps/api/.env.example` set, and compose publishes only the web app, on `127.0.0.1`.
 
 **NestJS 11, not 12.** Nest 12 is ESM-only, and Jest + decorator metadata on ESM is still
 fiddly. 11 is supported and what most production Nest code runs today.
 
-**MCP security.** The repository tools only serve files that git tracks, which keeps untracked
-`.env` files, local credentials and build output out of reach. Paths are checked for `..`,
-absolute paths, and symlinks that resolve outside the root. Files over 200 KB or binary are
-refused. The server is scoped to one workspace from config and is meant for a developer machine
-or a trusted network, not end users.
+**MCP security.** The repository tools serve files as committed at `HEAD`, read from git's
+object store (`git ls-tree`, `git cat-file`), never from the working tree. Untracked or
+staged-only files (`.env`, local credentials), uncommitted edits and build output are out of
+reach, and nothing follows a symlink: committed symlinks (say `config.txt -> .env`) and
+submodules are left out, and a path must match a committed regular file exactly. Files over
+200 KB or binary are refused. The server is scoped to one workspace from config and is meant
+for a developer machine or a trusted network, not end users.
 
 ## Not done (yet)
 
@@ -253,5 +284,9 @@ or a trusted network, not end users.
 - Azure OpenAI's `api-key` header and deployment-style URLs aren't handled directly; the
   OpenAI-compatible adapter assumes bearer auth (fine behind APIM or a gateway).
 - No retrieval evaluation set, tracing, or token/cost metrics per call.
+- No retrieval fallback when the embedding provider is down (e.g. Postgres full-text search over
+  the same chunks); today that's a clear 503.
+- Only the seeded documents are re-embedded automatically after an embedder change; others show
+  as indexed until someone clicks Reindex. A background job would cover every workspace.
 - Filtered HNSW search can return fewer than `top_k` rows for a small workspace in a large table;
   pgvector's iterative scans would fix that once it matters.

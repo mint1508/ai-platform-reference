@@ -75,6 +75,13 @@ jobs:
           curl -sf -b jar -H 'content-type: application/json' \
             -d '{"question":"Can I deploy on a Friday?"}' \
             localhost:3000/api/backend/workspaces/$WS/assistant/ask | tee answer.json
-          jq -e '.mode == "offline" and (.sources | length) > 0' answer.json
+          jq -e '.mode == "offline" and (.sources | length) > 0 and .sources[0].citation == 1' answer.json
+      - name: Refuse a cross-site POST
+        run: |
+          WS=$(curl -sf -b jar localhost:3000/api/backend/workspaces | jq -r '.[0].id')
+          status=$(curl -s -o /dev/null -w '%{http_code}' -b jar -H 'origin: https://evil.example' \
+            -H 'content-type: application/json' -d '{"question":"x"}' \
+            localhost:3000/api/backend/workspaces/$WS/assistant/ask)
+          test "$status" = 403
       - if: failure()
         run: docker compose logs
