@@ -6,7 +6,7 @@ or inside the trusted network, not exposed to end users.
 """
 
 import subprocess
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -21,10 +21,12 @@ MAX_FILE_BYTES = 200_000
 
 
 class RepoFiles:
-    """Read-only view of the files git tracks in one repository.
+    """Read-only view of the files committed at HEAD in one git repository.
 
-    Restricting to tracked files means untracked secrets (.env, local credentials) and build
-    output are never readable, and the resolved-path check stops ../ and symlink escapes.
+    Content comes from git's object store (`ls-tree`, `cat-file`), never from the working tree,
+    so untracked or staged-only files (.env, local credentials), uncommitted edits and build
+    output are out of reach, and no symlink is ever followed: committed symlinks and
+    submodules are left out entirely.
     """
 
     def __init__(self, root: str | Path):
@@ -32,24 +34,32 @@ class RepoFiles:
         if not (self.root / ".git").exists():
             raise ValueError(f"{self.root} is not a git repository")
 
+    def _git(self, *args: str) -> bytes:
+        return subprocess.run(["git", "-C", str(self.root), *args],
+                              capture_output=True, check=True).stdout
+
+    def _tree(self) -> dict[str, tuple[str, int]]:
+        """Regular files at HEAD: path -> (blob id, size)."""
+        files = {}
+        out = self._git("ls-tree", "-r", "-l", "-z", "HEAD").decode(errors="replace")
+        for entry in filter(None, out.split("\0")):
+            meta, path = entry.split("\t", 1)
+            mode, kind, blob, size = meta.split()
+            if kind == "blob" and mode in ("100644", "100755"):
+                files[path] = (blob, int(size))
+        return files
+
     def list(self, prefix: str = "") -> list[str]:
-        out = subprocess.run(["git", "-C", str(self.root), "ls-files", "-z"],
-                             capture_output=True, check=True).stdout
-        files = sorted(p for p in out.decode().split("\0") if p)
-        return [f for f in files if f.startswith(prefix)] if prefix else files
+        return sorted(p for p in self._tree() if p.startswith(prefix))
 
     def read(self, path: str) -> str:
-        rel = PurePosixPath(path)
-        if rel.is_absolute() or ".." in rel.parts:
-            raise ToolError("path must be a relative path inside the repository")
-        target = (self.root / rel).resolve()
-        if not target.is_relative_to(self.root):
-            raise ToolError("path escapes the repository root")
-        if str(rel) not in set(self.list()):
-            raise ToolError(f"{path} is not a tracked file")
-        data = target.read_bytes()
-        if len(data) > MAX_FILE_BYTES:
+        entry = self._tree().get(path)
+        if entry is None:
+            raise ToolError(f"{path} is not a file committed in the repository")
+        blob, size = entry
+        if size > MAX_FILE_BYTES:
             raise ToolError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+        data = self._git("cat-file", "blob", blob)
         if b"\0" in data[:8000]:
             raise ToolError(f"{path} looks like a binary file")
         return data.decode("utf-8", errors="replace")
@@ -72,12 +82,12 @@ def build_server(service: KnowledgeService | None, workspace_id: str | None,
     if repo:
         @server.tool()
         def list_repo_files(prefix: str = "") -> list[str]:
-            """List files tracked by git in the repository, optionally under a path prefix."""
+            """List files committed in the repository, optionally under a path prefix."""
             return repo.list(prefix)
 
         @server.tool()
         def read_repo_file(path: str) -> str:
-            """Read a text file from the repository. `path` is relative to the repository root."""
+            """Read a text file as committed at HEAD. `path` is relative to the repository root."""
             return repo.read(path)
 
     return server

@@ -11,6 +11,11 @@ from ai_service.qa import KnowledgeService
 from ai_service.store import MemoryStore
 
 
+def _git(root, *args):
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                    *args], check=True, capture_output=True)
+
+
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / "repo"
@@ -20,23 +25,32 @@ def repo(tmp_path):
     (root / ".env").write_text("SECRET=do-not-read\n")
     (tmp_path / "outside.txt").write_text("outside the repo\n")
     os.symlink(tmp_path / "outside.txt", root / "escape.txt")
-    subprocess.run(["git", "init", "-q", str(root)], check=True)
-    subprocess.run(["git", "-C", str(root), "add", "README.md", "docs", "escape.txt"], check=True)
+    os.symlink(".env", root / "config.txt")
+    os.symlink(".git/config", root / "gitcfg")
+    _git(tmp_path, "init", "-q", str(root))
+    _git(root, "add", "README.md", "docs", "escape.txt", "config.txt", "gitcfg")
+    _git(root, "commit", "-qm", "init")
+    # Staged but never committed, and an uncommitted edit to a committed file.
+    (root / "staged.txt").write_text("not committed\n")
+    _git(root, "add", "staged.txt")
+    (root / "README.md").write_text("# Edited locally\n")
     return RepoFiles(root)
 
 
-def test_lists_only_tracked_files(repo):
-    assert repo.list() == ["README.md", "docs/adr-001.md", "escape.txt"]
+def test_lists_only_committed_regular_files(repo):
+    assert repo.list() == ["README.md", "docs/adr-001.md"]
     assert repo.list("docs/") == ["docs/adr-001.md"]
 
 
-def test_reads_tracked_file(repo):
+def test_reads_committed_content_not_the_working_tree(repo):
     assert repo.read("docs/adr-001.md").startswith("Use Postgres")
+    assert repo.read("README.md") == "# Demo repo\n"
 
 
 @pytest.mark.parametrize("path", ["../outside.txt", "docs/../../outside.txt", "/etc/hosts",
-                                  "escape.txt", ".env", "missing.md"])
-def test_rejects_paths_outside_tracked_files(repo, path):
+                                  "escape.txt", ".env", "missing.md", "staged.txt",
+                                  "config.txt", "gitcfg", ".git/config", "./README.md"])
+def test_rejects_anything_but_committed_regular_files(repo, path):
     with pytest.raises(ToolError):
         repo.read(path)
 
