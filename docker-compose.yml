@@ -1,0 +1,84 @@
+# One-command demo: `docker compose up --build`, then open http://localhost:3000
+# (demo@example.com / demo1234). No .env needed. Without API keys the AI service runs in
+# offline demo mode; put OPENAI_API_KEY and/or ANTHROPIC_API_KEY in .env to use real models.
+# The default secrets below are for local use only.
+
+name: ai-platform
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg17
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform
+      POSTGRES_DB: platform
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # For the MCP server and local tools. 5433 avoids clashing with a local Postgres.
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  ai:
+    build: services/ai
+    env_file:
+      - path: services/ai/.env
+        required: false
+    environment:
+      AI_INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-local-dev-internal-secret-change-me}
+      AI_DATABASE_URL: postgresql://platform:platform@postgres:5432/platform
+      AI_OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AI_ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    env_file:
+      - path: apps/api/.env
+        required: false
+    environment:
+      DATABASE_URL: postgresql://platform:platform@postgres:5432/platform
+      JWT_SECRET: ${JWT_SECRET:-local-dev-user-jwt-secret-change-me}
+      INTERNAL_JWT_SECRET: ${INTERNAL_JWT_SECRET:-local-dev-internal-secret-change-me}
+      AI_SERVICE_URL: http://ai:8000
+      SEED_DEMO: "true"
+    ports:
+      - "3001:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3001/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    environment:
+      API_URL: http://api:3001
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

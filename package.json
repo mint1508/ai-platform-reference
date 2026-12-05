@@ -1,0 +1,15 @@
+{
+  "name": "ai-platform-reference",
+  "private": true,
+  "packageManager": "pnpm@11.9.0",
+  "scripts": {
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "format": "prettier --write \"apps/**/*.{ts,tsx,css,json,mjs}\"",
+    "format:check": "prettier --check \"apps/**/*.{ts,tsx,css,json,mjs}\""
+  },
+  "devDependencies": {
+    "prettier": "3.10.2"
+  }
+}

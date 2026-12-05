@@ -1,0 +1,6 @@
+packages:
+  - apps/*
+
+# Optional native file watcher pulled in by jest; prebuilt binaries are enough.
+allowBuilds:
+  '@parcel/watcher': false
