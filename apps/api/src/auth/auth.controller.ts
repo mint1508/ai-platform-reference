@@ -13,7 +13,7 @@ import { IsEmail, IsString, MinLength } from 'class-validator';
 import { Repository } from 'typeorm';
 import { User } from '../entities';
 import { AuthGuard, AuthUser, CurrentUser } from './auth.guard';
-import { verifyPassword } from './password';
+import { dummyHash, hashPassword, needsRehash, verifyPassword } from './password';
 
 class LoginDto {
   @IsEmail()
@@ -35,9 +35,12 @@ export class AuthController {
   @HttpCode(200)
   async login(@Body() dto: LoginDto) {
     const user = await this.users.findOneBy({ email: dto.email.toLowerCase() });
-    // Same error for unknown email and wrong password, so the endpoint doesn't reveal accounts.
-    if (!user || !(await verifyPassword(dto.password, user.passwordHash))) {
-      throw new UnauthorizedException('Invalid email or password');
+    // Unknown emails are checked against a dummy hash: same error and the same scrypt work, so
+    // neither the response nor its timing reveals which accounts exist.
+    const valid = await verifyPassword(dto.password, user?.passwordHash ?? (await dummyHash()));
+    if (!user || !valid) throw new UnauthorizedException('Invalid email or password');
+    if (needsRehash(user.passwordHash)) {
+      await this.users.update(user.id, { passwordHash: await hashPassword(dto.password) });
     }
     const accessToken = await this.jwt.signAsync({ sub: user.id, email: user.email });
     return { accessToken, user: { id: user.id, email: user.email, displayName: user.displayName } };
