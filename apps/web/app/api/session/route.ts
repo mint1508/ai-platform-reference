@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { apiUrl, SESSION_COOKIE } from '@/lib/session';
+import { apiUrl, refuseCrossSite, SESSION_COOKIE } from '@/lib/session';
 
 // The browser never sees the API token: it lives in an httpOnly cookie and is attached
 // server-side by the /api/backend proxy.
 export async function POST(req: NextRequest) {
+  const refused = refuseCrossSite(req);
+  if (refused) return refused;
   const res = await fetch(apiUrl('/auth/login'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -25,7 +27,9 @@ export async function POST(req: NextRequest) {
   return out;
 }
 
-export async function DELETE() {
+export async function DELETE(req: NextRequest) {
+  const refused = refuseCrossSite(req);
+  if (refused) return refused;
   const out = new NextResponse(null, { status: 204 });
   out.cookies.delete(SESSION_COOKIE);
   return out;

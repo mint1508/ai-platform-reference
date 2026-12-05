@@ -56,15 +56,15 @@ export function Chat({ ask }: { ask: (question: string) => Promise<Answer> }) {
               )}
               <p className="pre">{t.answer.answer}</p>
               {t.answer.sources.length > 0 && (
-                <ol className="sources">
+                <ul className="sources">
                   {t.answer.sources.map((s) => (
-                    <li key={`${s.document_id}-${s.snippet.slice(0, 20)}`}>
-                      <strong>{s.title}</strong>{' '}
+                    <li key={s.citation}>
+                      <span className="muted">[{s.citation}]</span> <strong>{s.title}</strong>{' '}
                       <span className="muted">({s.score.toFixed(2)})</span>
                       <div className="muted">{s.snippet}…</div>
                     </li>
                   ))}
-                </ol>
+                </ul>
               )}
             </div>
           )}

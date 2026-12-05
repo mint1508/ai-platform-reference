@@ -30,12 +30,14 @@ export interface Workspace {
 export interface DocumentRow {
   id: string;
   title: string;
-  status: 'pending' | 'indexed' | 'failed';
+  status: 'pending' | 'indexed' | 'failed' | 'deleting';
   chunkCount: number;
   lastError: string | null;
 }
 
 export interface Source {
+  /** The [n] the answer cites this source by. */
+  citation: number;
   document_id: string;
   title: string;
   snippet: string;

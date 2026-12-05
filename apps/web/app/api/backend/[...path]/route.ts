@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { apiUrl, SESSION_COOKIE } from '@/lib/session';
+import { apiUrl, refuseCrossSite, SESSION_COOKIE } from '@/lib/session';
 
 type Ctx = { params: Promise<{ path: string[] }> };
 
 async function forward(req: NextRequest, { params }: Ctx) {
+  const refused = req.method === 'GET' ? null : refuseCrossSite(req);
+  if (refused) return refused;
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   if (!token) return NextResponse.json({ message: 'Not signed in' }, { status: 401 });
 

@@ -33,14 +33,17 @@ export function WorkspaceView() {
       .catch(fail);
   }, [loadDocs, fail]);
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>): Promise<boolean> {
     setError(null);
+    let ok = true;
     try {
       await action();
     } catch (e) {
+      ok = false;
       fail(e);
     }
     if (workspace) await loadDocs(workspace).catch(() => undefined);
+    return ok;
   }
 
   async function logout() {
@@ -75,14 +78,14 @@ export function WorkspaceView() {
                   {d.title} <span className={`badge ${d.status}`}>{d.status}</span>
                 </span>
                 <span className="row">
-                  {d.status !== 'indexed' && (
+                  {d.status !== 'deleting' && (
                     <button
                       className="link"
                       onClick={() =>
                         run(() => api(`${base}/documents/${d.id}/reindex`, { method: 'POST' }))
                       }
                     >
-                      Retry
+                      {d.status === 'failed' ? 'Retry' : 'Reindex'}
                     </button>
                   )}
                   <button
@@ -117,7 +120,7 @@ export function WorkspaceView() {
 function AddDocument({
   onSubmit,
 }: {
-  onSubmit: (title: string, content: string) => Promise<void>;
+  onSubmit: (title: string, content: string) => Promise<boolean>;
 }) {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -132,10 +135,12 @@ function AddDocument({
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
-    await onSubmit(title, content);
+    // Keep the text if it was rejected, so it can be fixed and sent again.
+    if (await onSubmit(title, content)) {
+      setTitle('');
+      setContent('');
+    }
     setBusy(false);
-    setTitle('');
-    setContent('');
   }
 
   return (

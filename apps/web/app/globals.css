@@ -155,7 +155,8 @@ label {
 .badge.pending {
   color: var(--warn);
 }
-.badge.failed {
+.badge.failed,
+.badge.deleting {
   color: var(--bad);
 }
 
@@ -164,8 +165,9 @@ label {
   margin: 8px 0 0;
 }
 .sources {
+  list-style: none;
   margin: 10px 0 0;
-  padding-left: 20px;
+  padding: 0;
   display: grid;
   gap: 6px;
   font-size: 0.9rem;
