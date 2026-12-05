@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
+import psycopg
 from pgvector.psycopg import register_vector
 from psycopg_pool import ConnectionPool
 
@@ -76,15 +77,18 @@ class PgVectorStore:
 
     def __init__(self, database_url: str, dim: int, embedder_id: str, min_size: int = 1,
                  max_size: int = 5):
+        self._database_url = database_url
         self._pool = ConnectionPool(database_url, min_size=min_size, max_size=max_size,
                                     configure=register_vector, open=False)
         self._dim = dim
         self._embedder_id = embedder_id
 
     def open(self) -> None:
-        self._pool.open(wait=True)
-        with self._pool.connection() as conn:
+        # Pool connections register the vector type on connect, which fails until the
+        # extension exists, so create the schema over a plain connection first.
+        with psycopg.connect(self._database_url, autocommit=True) as conn:
             conn.execute(SCHEMA.format(dim=int(self._dim)))
+        self._pool.open(wait=True)
 
     def close(self) -> None:
         self._pool.close()
